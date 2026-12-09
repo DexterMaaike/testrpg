@@ -1,0 +1,141 @@
+
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main] 
+  workflow_dispatch: 
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 22
+  PNPM_VERSION: 10
+
+jobs:
+  static-checks:
+    name: Type check & step definitions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check the application
+        run: pnpm typecheck
+
+      - name: Generate tests from feature files (fails on missing steps)
+        run: pnpm exec bddgen
+
+      - name: Type check the test code
+        run: pnpm exec tsc -p playwright_tests/tsconfig.json
+
+  api-tests:
+    name: API tests
+    needs: static-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # playwright.config.ts starts the app itself (webServer: pnpm dev).
+      - name: Run API tests
+        run: pnpm test:api
+
+      - name: Upload HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-api
+          path: playwright-report/
+          retention-days: 14
+
+  ui-tests:
+    name: UI tests
+    needs: static-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium and its system dependencies
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run UI tests
+        run: pnpm test:ui
+
+      - name: Upload HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-ui
+          path: playwright-report/
+          retention-days: 14
+
+      - name: Upload traces of failed tests
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-ui
+          path: test-results/
+          retention-days: 14
+
+  all-tests-passed:
+    name: All tests passed
+    if: ${{ always() }}
+    needs: [static-checks, api-tests, ui-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the results of all jobs
+        run: |
+          echo "static-checks: ${{ needs.static-checks.result }}"
+          echo "api-tests:     ${{ needs.api-tests.result }}"
+          echo "ui-tests:      ${{ needs.ui-tests.result }}"
+          if [ "${{ needs.static-checks.result }}" != "success" ] || \
+             [ "${{ needs.api-tests.result }}" != "success" ] || \
+             [ "${{ needs.ui-tests.result }}" != "success" ]; then
+            echo "::error::One or more test jobs did not succeed."
+            exit 1
+          fi
