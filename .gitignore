@@ -14,3 +14,9 @@ pnpm-debug.log*
 .env.local
 .env.*.local
 .vercel
+
+# Playwright / playwright-bdd
+.features-gen
+test-results
+playwright-report
+blob-report
